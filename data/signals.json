@@ -17941,7 +17941,7 @@
       "r": 0.6806000443139926
     }
   ],
-  "updatedAt": "2026-12-04T13:37:20.222Z",
+  "updatedAt": "2026-12-04T21:39:18.741Z",
   "stats": {
     "count": 251,
     "expired": 49,
@@ -18603,15 +18603,6 @@
       "rr": 3.351507134667903
     },
     {
-      "time": 1796331600000,
-      "symbol": "BTCUSDT",
-      "interval": "1h",
-      "score": 65,
-      "grade": "B",
-      "dir": "short",
-      "rr": 3.506671842929921
-    },
-    {
       "time": 1796337000000,
       "symbol": "ETHUSDT",
       "interval": "15m",
@@ -18619,15 +18610,6 @@
       "grade": "D",
       "dir": "long",
       "rr": 3
-    },
-    {
-      "time": 1796331600000,
-      "symbol": "ETHUSDT",
-      "interval": "1h",
-      "score": 45,
-      "grade": "C",
-      "dir": "short",
-      "rr": 7.9950942844763935
     },
     {
       "time": 1796337000000,
@@ -18639,15 +18621,6 @@
       "rr": 4.406682823682496
     },
     {
-      "time": 1796331600000,
-      "symbol": "SOLUSDT",
-      "interval": "1h",
-      "score": 61,
-      "grade": "B",
-      "dir": "short",
-      "rr": 4.255180485018573
-    },
-    {
       "time": 1796337000000,
       "symbol": "BNBUSDT",
       "interval": "15m",
@@ -18655,15 +18628,6 @@
       "grade": "B",
       "dir": "short",
       "rr": 10.061022992823705
-    },
-    {
-      "time": 1796331600000,
-      "symbol": "BNBUSDT",
-      "interval": "1h",
-      "score": 54,
-      "grade": "C",
-      "dir": "short",
-      "rr": 3
     },
     {
       "time": 1796337000000,
@@ -18675,15 +18639,6 @@
       "rr": 4.334667781111953
     },
     {
-      "time": 1796331600000,
-      "symbol": "XRPUSDT",
-      "interval": "1h",
-      "score": 63,
-      "grade": "B",
-      "dir": "short",
-      "rr": 5.645643253142213
-    },
-    {
       "time": 1796337000000,
       "symbol": "DOGEUSDT",
       "interval": "15m",
@@ -18691,15 +18646,6 @@
       "grade": "B",
       "dir": "short",
       "rr": 6.203221313068196
-    },
-    {
-      "time": 1796331600000,
-      "symbol": "DOGEUSDT",
-      "interval": "1h",
-      "score": 85,
-      "grade": "A+",
-      "dir": "short",
-      "rr": 2.249241928662575
     },
     {
       "time": 1796346900000,
@@ -19024,6 +18970,114 @@
       "grade": "A+",
       "dir": "short",
       "rr": 5.654699564404795
+    },
+    {
+      "time": 1796418900000,
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "score": 54,
+      "grade": "C",
+      "dir": "short",
+      "rr": 3
+    },
+    {
+      "time": 1796414400000,
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "score": 56,
+      "grade": "B",
+      "dir": "short",
+      "rr": 3
+    },
+    {
+      "time": 1796418900000,
+      "symbol": "ETHUSDT",
+      "interval": "15m",
+      "score": 54,
+      "grade": "C",
+      "dir": "short",
+      "rr": 3
+    },
+    {
+      "time": 1796414400000,
+      "symbol": "ETHUSDT",
+      "interval": "1h",
+      "score": 54,
+      "grade": "C",
+      "dir": "short",
+      "rr": 3
+    },
+    {
+      "time": 1796418900000,
+      "symbol": "SOLUSDT",
+      "interval": "15m",
+      "score": 54,
+      "grade": "C",
+      "dir": "short",
+      "rr": 3
+    },
+    {
+      "time": 1796414400000,
+      "symbol": "SOLUSDT",
+      "interval": "1h",
+      "score": 67,
+      "grade": "B",
+      "dir": "short",
+      "rr": 3
+    },
+    {
+      "time": 1796418900000,
+      "symbol": "BNBUSDT",
+      "interval": "15m",
+      "score": 65,
+      "grade": "B",
+      "dir": "short",
+      "rr": 3
+    },
+    {
+      "time": 1796414400000,
+      "symbol": "BNBUSDT",
+      "interval": "1h",
+      "score": 56,
+      "grade": "B",
+      "dir": "short",
+      "rr": 3.4114472250849732
+    },
+    {
+      "time": 1796418900000,
+      "symbol": "XRPUSDT",
+      "interval": "15m",
+      "score": 54,
+      "grade": "C",
+      "dir": "short",
+      "rr": 3.790164865876544
+    },
+    {
+      "time": 1796414400000,
+      "symbol": "XRPUSDT",
+      "interval": "1h",
+      "score": 56,
+      "grade": "B",
+      "dir": "short",
+      "rr": 3
+    },
+    {
+      "time": 1796418900000,
+      "symbol": "DOGEUSDT",
+      "interval": "15m",
+      "score": 54,
+      "grade": "C",
+      "dir": "short",
+      "rr": 3.851138744602198
+    },
+    {
+      "time": 1796414400000,
+      "symbol": "DOGEUSDT",
+      "interval": "1h",
+      "score": 54,
+      "grade": "C",
+      "dir": "short",
+      "rr": 3
     }
   ]
 }
