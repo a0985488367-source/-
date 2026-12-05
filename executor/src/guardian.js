@@ -61,7 +61,11 @@ export async function handleGuardianPositions(req, res, { fetchImpl = fetch } = 
   if (!acct || !process.env.BYBIT_READ_API_KEY) return send(200, { ok: false, code: 'READ_KEY_NOT_SET' });
   try {
     const k = await bybitCall('GET', '/v5/user/query-api', {}, { retries: 1, acct });
-    if (k?.readOnly !== 1) return send(200, { ok: false, code: 'READ_ONLY_KEY_REQUIRED' });
+    if (k?.readOnly !== 1) {
+      // 診斷用：哪些權限有開、金鑰備註（不回傳金鑰本身）
+      const perms = Object.entries(k?.permissions || {}).filter(([, v]) => Array.isArray(v) && v.length).map(([g, v]) => `${g}:${v.join('/')}`);
+      return send(200, { ok: false, code: 'READ_ONLY_KEY_REQUIRED', detail: { readOnly: k?.readOnly ?? null, note: k?.note ?? '', permissions: perms, uid: String(k?.userID ?? '') } });
+    }
     const checkedAt = Date.now();
     const seen = new Map();
     let cursor = '';
