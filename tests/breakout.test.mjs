@@ -332,3 +332,12 @@ test('真錢補單：Demo 開著、真錢沒開到的單，2 小時內用 Demo �
   assert.equal(again.liveMirror.catchUp.candidates, 0, '補過的不再試');
   assert.equal(executor.calls.filter((c) => c.url.endsWith('/trade') && c.account === 'live').length, 1);
 });
+
+test('真錢暫停開新單：Demo 照下、真錢不下', async () => {
+  const executor = { calls: [] };
+  stub({ discord: [], executor });
+  const env = makeEnv({}, { LIVE_MIRROR_ENABLED: 'true', LIVE_MIRROR_PAUSE_NEW: 'true' });
+  await runWorker(env);
+  const trades = executor.calls.filter((c) => c.url.endsWith('/trade'));
+  assert.deepEqual(trades.map((t) => t.account ?? 'demo'), ['demo']);
+});

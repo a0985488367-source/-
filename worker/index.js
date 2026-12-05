@@ -261,6 +261,7 @@ const DEFAULTS = {
   // 真錢副本（2026-12-05）：8 個策略同一個訊號另外下到真錢帳戶（Executor 的 COACH_LIVE 金鑰），Demo 照跑
   LIVE_MIRROR_ENABLED: 'false',
   LIVE_MIRROR_RISK_PCT: '', // 留空＝跟 Demo 一樣用 BREAKOUT_RISK_PCT
+  LIVE_MIRROR_PAUSE_NEW: 'false', // true＝真錢暫停開新單（已開的照管：平倉偵測、追蹤停損、大方向平倉），Demo 照跑
   LIVE_CATCHUP_HOURS: '2', // 補單：Demo 開了、真錢沒開到的單，開倉後幾小時內還能補（0＝不補）
   BREAKOUT_DIRECTIONS: 'long,short',
   BREAKOUT_MAX_DELAY_MIN: '30',  // K 棒收盤超過這麼久才看到就不進場（進場價跟回測差太多）
@@ -2242,7 +2243,7 @@ async function runBreakoutInterval(env, interval, { dry, use, budget, regime = n
     if (res.orderId || res.error) await postDiscord(env, { ...buildBreakoutEmbed(sig, res, interval, res.account ?? await executorMode(env)), urgent: !res.orderId }).catch(() => {});
     // 真錢副本：同一個訊號另外照真錢帳戶的張數／權益判斷一次（跟 Demo 那張下不下無關）
     const liveEnv = liveMirrorEnv(env);
-    if (liveEnv) {
+    if (liveEnv && cfg(env, 'LIVE_MIRROR_PAUSE_NEW') !== 'true') {
       const lr = await breakoutOrder(liveEnv, sig, interval, barOpen).catch((e) => ({ error: e.message }));
       orders.at(-1).live = lr;
       if (lr.orderId || lr.error) await postDiscord(env, { ...buildBreakoutEmbed(sig, lr, interval, 'live'), urgent: !lr.orderId }).catch(() => {});
@@ -2286,6 +2287,7 @@ async function runBreakoutInterval(env, interval, { dry, use, budget, regime = n
 async function liveCatchUp(env, live, regime) {
   const hours = Number(cfg(env, 'LIVE_CATCHUP_HOURS'));
   if (!(hours > 0)) return { skipped: 'off' };
+  if (cfg(env, 'LIVE_MIRROR_PAUSE_NEW') === 'true') return { skipped: 'paused' };
   const now = Date.now();
   const demo = (await trackedPositions(env)).filter((p) => ALT_STRATEGIES.includes(p.strategy) && p.interval && p.bar
     && now - (p.openedAt || 0) < hours * 3_600_000 && Number.isFinite(p.initialStop ?? p.stop) && p.entry > 0);
