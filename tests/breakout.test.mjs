@@ -332,3 +332,21 @@ test('真錢補單：Demo 開著、真錢沒開到的單，2 小時內用 Demo �
   assert.equal(again.liveMirror.catchUp.candidates, 0, '補過的不再試');
   assert.equal(executor.calls.filter((c) => c.url.endsWith('/trade') && c.account === 'live').length, 1);
 });
+
+test('真錢重掃：Demo 已經判斷過這根、真錢沒做完（當時 0 元）→ 真錢有錢後自己重掃這根下單；做完記下來不再掃', async () => {
+  const executor = { calls: [] };
+  const discord = [];
+  stub({ discord, executor });
+  const bar = Math.floor(Date.now() / H4) * H4 - H4;
+  const env = makeEnv({ 'breakout:done:4h': String(bar), 'live:nobal:bar:4h': String(bar) }, { LIVE_MIRROR_ENABLED: 'true', LIVE_CATCHUP_HOURS: '5' });
+  const out = await runWorker(env);
+  assert.equal(out.breakout.skipped, 'already-checked', 'Demo 不重做');
+  const live = executor.calls.filter((c) => c.url.endsWith('/trade'));
+  assert.equal(live.length, 1);
+  assert.equal(live[0].account, 'live');
+  assert.ok(out.liveMirror.rescan['4h'].orders[0].includes('已下單'));
+  assert.ok(discord.some((d) => JSON.stringify(d).includes('重掃 4h')));
+  assert.equal(await env.SMC_KV.get('live:breakout:done:4h'), String(bar));
+  await runWorker(env);
+  assert.equal(executor.calls.filter((c) => c.url.endsWith('/trade')).length, 1);
+});

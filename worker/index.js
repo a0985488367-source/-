@@ -754,6 +754,7 @@ async function run(env, { dry = false } = {}) {
     trailing: await updateTrailingStops(live).catch((e) => ({ error: e.message })),
     regime: await enforceRegime(live, regime, { trackedPositions, executorCall, postDiscord: livePost(postDiscord) }).catch((e) => ({ error: e.message })),
     catchUp: await liveCatchUp(env, live, regime).catch((e) => ({ error: e.message })),
+    rescan: await liveRescan(env, live, regime).catch((e) => ({ error: e.message })),
   } : null;
   const breakout = await runBreakout(env, { dry, regime }).catch((e) => ({ error: e.message }));
   // 唐奇安通道組合（Demo 試跑）：每天 UTC 00:20 之後調倉一次（worker/donchian.js）
@@ -1553,6 +1554,7 @@ async function executorMode(env) {
  * 所以真錢的張數上限、追蹤停損、大方向平倉都跟 Demo 分開算，同一套程式跑兩次。LIVE_MIRROR_ENABLED 不是 true 回 null。
  */
 function liveMirrorEnv(env) {
+  if (env.EXECUTOR_ACCOUNT === 'live') return null; // 已經是真錢 env（重掃用），不要再套一層
   if (cfg(env, 'LIVE_MIRROR_ENABLED') !== 'true' || !env.SMC_KV || !env.EXECUTOR_URL || !env.EXECUTOR_HMAC_SECRET) return null;
   const risk = String(cfg(env, 'LIVE_MIRROR_RISK_PCT') ?? '').trim();
   return { ...env, EXECUTOR_ACCOUNT: 'live', SMC_KV: prefixedKv(env.SMC_KV, 'live:'), ...(risk ? { BREAKOUT_RISK_PCT: risk } : {}) };
@@ -2161,7 +2163,7 @@ async function runBreakoutInterval(env, interval, { dry, use, budget, regime = n
     return { skipped: 'too-late', bar, delayMin: Math.round(delayMin) };
   }
   const signalOnly = cfg(env, 'ALT_SIGNAL_ONLY') === 'true';
-  if (!dry && !signalOnly && !(await isAutoTradeEnabled(env))) return { skipped: 'auto-trade-off', bar };
+  if (!dry && !signalOnly && env.LIVE_RESCAN !== '1' && !(await isAutoTradeEnabled(env))) return { skipped: 'auto-trade-off', bar };
 
   const opts = { lookback: Number(cfg(env, 'BREAKOUT_LOOKBACK')), stopAtr: Number(cfg(env, 'BREAKOUT_STOP_ATR')) };
   const emaOpts = { fast: Number(cfg(env, 'EMA_CROSS_FAST')), slow: Number(cfg(env, 'EMA_CROSS_SLOW')), stopAtr: Number(cfg(env, 'EMA_CROSS_STOP_ATR')) };
@@ -2245,6 +2247,7 @@ async function runBreakoutInterval(env, interval, { dry, use, budget, regime = n
     if (liveEnv) {
       const lr = await breakoutOrder(liveEnv, sig, interval, barOpen).catch((e) => ({ error: e.message }));
       orders.at(-1).live = lr;
+      if (lr.skipped === 'live-no-balance') await liveEnv.SMC_KV.put(`nobal:bar:${interval}`, String(barOpen), { expirationTtl: 86400 });
       if (lr.orderId || lr.error) await postDiscord(env, { ...buildBreakoutEmbed(sig, lr, interval, 'live'), urgent: !lr.orderId }).catch(() => {});
       else if (lr.skipped === 'live-no-balance' && !(await liveEnv.SMC_KV.get('nobal:notice'))) {
         await liveEnv.SMC_KV.put('nobal:notice', '1', { expirationTtl: 12 * 3600 });
@@ -2262,6 +2265,11 @@ async function runBreakoutInterval(env, interval, { dry, use, budget, regime = n
         if (live) orders.at(-1).live = live;
       } catch (e) { orders.at(-1).live = { error: e.message }; }
     }
+  }
+  // 真錢副本：這根整根判斷完、真錢也都有錢下（沒有因為 0 元跳過）→ 真錢這根也算做完，不用重掃
+  const liveDoneEnv = liveMirrorEnv(env);
+  if (liveDoneEnv && !dry && !state.pending.length && (await liveDoneEnv.SMC_KV.get(`nobal:bar:${interval}`)) !== String(barOpen)) {
+    await liveDoneEnv.SMC_KV.put(doneKey, String(barOpen), { expirationTtl: 7 * 86400 });
   }
   return {
     bar,
@@ -2323,6 +2331,45 @@ async function liveCatchUp(env, live, regime) {
       description: [...done.map((x) => `✅ ${x}`), ...skipped.map((x) => `⏭️ ${x}`)].join('\n').slice(0, 3800) }] }).catch(() => {});
   }
   return { done, skipped };
+}
+
+/**
+ * 真錢重掃（補單的第二種情況）：真錢沒做完的那根 K 棒（真錢帳戶當時 0 元、或真錢副本上線前的那根），
+ * 收盤 LIVE_CATCHUP_HOURS 小時內、真錢帳戶有錢時，用真錢自己的 KV 把那根重新判斷一次、照真錢的張數下單。
+ * 進場延遲上限放寬到補單時間（平常是 BREAKOUT_MAX_DELAY_MIN）。
+ */
+async function liveRescan(env, live, regime) {
+  const hours = Number(cfg(env, 'LIVE_CATCHUP_HOURS'));
+  if (!(hours > 0)) return { skipped: 'off' };
+  const enabled = Object.keys(STRATEGY_CFG).filter((s) => cfg(env, `${STRATEGY_CFG[s]}_ENABLED`) === 'true');
+  const now = Date.now();
+  const due = breakoutIntervals(env).filter((iv) => INTERVAL_MS[iv] && enabled.some((s) => strategyRunsOn(env, s, iv))).filter((iv) => {
+    const ms = INTERVAL_MS[iv], bar = Math.floor(now / ms) * ms - ms;
+    return now - (bar + ms) < hours * 3_600_000;
+  });
+  const todo = [];
+  for (const iv of due) {
+    const ms = INTERVAL_MS[iv], bar = Math.floor(now / ms) * ms - ms;
+    if ((await live.SMC_KV.get(`breakout:done:${iv}`)) !== String(bar)) todo.push(iv);
+  }
+  if (!todo.length) return { intervals: 0 };
+  const bal = await executorCall(live, 'GET', '/balance').catch((e) => ({ error: e.message }));
+  if (bal.error || !(Number(bal.totalWalletBalance) > 0)) return { skipped: 'live-no-balance' };
+  const renv = { ...live, LIVE_RESCAN: '1', BREAKOUT_MAX_DELAY_MIN: String(hours * 60) };
+  let budget = Number(cfg(env, 'BREAKOUT_BATCH_SIZE'));
+  const out = {};
+  for (const iv of todo) {
+    const use = Object.fromEntries(enabled.map((s) => [s, strategyRunsOn(env, s, iv)]));
+    const r = await runBreakoutInterval(renv, iv, { dry: false, use, budget, regime });
+    budget -= r.used ?? 0;
+    out[iv] = { remaining: r.remaining, signals: r.signals, orders: (r.orders || []).map((o) => `${o.symbol.replace(/USDT$/, '')} ${o.strategy} ${o.orderId ? '已下單' : (o.skipped || o.error)}`) };
+    const placed = (r.orders || []).filter((o) => o.orderId);
+    if (placed.length) {
+      await postDiscord(env, { urgent: true, embeds: [{ title: `💰真錢補單（重掃 ${iv}）：${placed.length} 張`, color: 0xf5a623,
+        description: (r.orders || []).map((o) => `${o.orderId ? '✅' : '⏭️'} ${o.symbol.replace(/USDT$/, '')} ${STRATEGY_NAME[o.strategy] ?? o.strategy}${o.dir === 'long' ? '多' : '空'}${o.orderId ? `・停損 ${fmt(o.stop)}・風險 ${o.riskAmount?.toFixed(1)}U・${o.leverage}x` : `（${o.skipped || o.error}）`}`).join('\n').slice(0, 3800) }] }).catch(() => {});
+    }
+  }
+  return out;
 }
 
 async function breakoutOrder(env, sig, interval, barOpen) {
