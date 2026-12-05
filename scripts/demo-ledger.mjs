@@ -24,8 +24,10 @@ const NAME = { ...STRATEGY_NAMES, unknown: '不明（查詢區間前就開著）
 
 async function executorGet(path) {
   const ts = String(Date.now());
-  const sig = crypto.createHmac('sha256', SECRET).update(ts).digest('hex');
-  const res = await fetch(EXEC + path, { headers: { 'x-executor-timestamp': ts, 'x-executor-signature': sig } });
+  // ACCOUNT=live：看真錢副本那個帳戶（簽章前面加 live|，跟 executor/src/account.js 一樣）
+  const live = process.env.ACCOUNT === 'live';
+  const sig = crypto.createHmac('sha256', SECRET).update(ts + (live ? 'live|' : '')).digest('hex');
+  const res = await fetch(EXEC + path, { headers: { 'x-executor-timestamp': ts, 'x-executor-signature': sig, ...(live ? { 'x-executor-account': 'live' } : {}) } });
   const text = await res.text();
   if (!res.ok) throw new Error(`${path} HTTP ${res.status}：${text.slice(0, 200)}`);
   return JSON.parse(text);
