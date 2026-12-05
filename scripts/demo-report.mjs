@@ -19,8 +19,10 @@ const log = (s = '') => { console.log(s); lines.push(s); };
 
 async function executorGet(path) {
   const ts = String(Date.now());
-  const sig = crypto.createHmac('sha256', SECRET).update(ts).digest('hex');
-  const res = await fetch(URL_BASE + path, { headers: { 'x-executor-timestamp': ts, 'x-executor-signature': sig } });
+  // ACCOUNT=live：看真錢副本那個帳戶（簽章前面加 live|，跟 executor/src/account.js 一樣）
+  const live = process.env.ACCOUNT === 'live';
+  const sig = crypto.createHmac('sha256', SECRET).update(ts + (live ? 'live|' : '')).digest('hex');
+  const res = await fetch(URL_BASE + path, { headers: { 'x-executor-timestamp': ts, 'x-executor-signature': sig, ...(live ? { 'x-executor-account': 'live' } : {}) } });
   const text = await res.text();
   if (res.status === 404) throw new Error('Executor 還沒有 /history 這個功能——要在電腦上的 executor 資料夾跑一次 fly deploy 更新');
   if (!res.ok) throw new Error(`HTTP ${res.status}：${text.slice(0, 200)}`);

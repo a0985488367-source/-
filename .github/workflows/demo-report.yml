@@ -15,6 +15,11 @@ on:
         type: choice
         options: [report, ledger, st-whatif, rcheck, regime]
         default: report
+      account:
+        description: 'demo＝Demo 帳戶；live＝真錢副本那個帳戶（report／ledger 可用）'
+        type: choice
+        options: [demo, live]
+        default: demo
       strategy:
         description: '明細只列某個策略（st 超級趨勢、coach 教練、bo 突破…空白＝全部）'
         default: ''
@@ -34,6 +39,7 @@ jobs:
           EXECUTOR_HMAC_SECRET: ${{ secrets.EXECUTOR_HMAC_SECRET }}
           DAYS: ${{ inputs.days }}
           ONLY_STRATEGY: ${{ inputs.strategy }}
+          ACCOUNT: ${{ inputs.account }}
           WORKER_URL: ${{ vars.WORKER_URL || 'https://smc-signals.crypto-radar-guardian-24x7.workers.dev' }}
         run: |
           case "${{ inputs.mode }}" in
