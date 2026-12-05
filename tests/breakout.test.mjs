@@ -286,3 +286,21 @@ test('真錢副本：真錢帳戶這個幣已經有使用者的倉位 → Execut
   assert.equal(await env.SMC_KV.get('live:open-pos:ABCUSDT:long'), null);
   assert.ok(!discord.some((d) => JSON.stringify(d).includes('💰真錢')));
 });
+
+test('真錢副本：真錢帳戶 0 元 → 不算失敗、不一單推一則，12 小時只提醒一次', async () => {
+  const executor = { calls: [] };
+  const discord = [];
+  stub({ discord, executor });
+  const base = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).endsWith('/balance') && init.headers?.['x-executor-account'] === 'live') return new Response(JSON.stringify({ totalAvailableBalance: 0, totalWalletBalance: 0 }), { status: 200 });
+    return base(url, init);
+  };
+  const env = makeEnv({}, { LIVE_MIRROR_ENABLED: 'true', BREAKOUT_SYMBOLS: 'ABCUSDT' });
+  const out = await runWorker(env);
+  assert.equal(out.breakout.orders[0].live.skipped, 'live-no-balance');
+  const notes = discord.filter((d) => String(d.content || '').includes('0 USDT'));
+  assert.equal(notes.length, 1);
+  assert.ok(!discord.some((d) => JSON.stringify(d).includes('下單失敗')));
+  assert.ok(await env.SMC_KV.get('live:nobal:notice'));
+});
