@@ -471,3 +471,80 @@ test('POST /dc/adjust：數量四捨五入到最接近的單位', async () => {
     assert.equal(res.body.ordered, 0.2);
   } finally { await close(); }
 });
+
+/** 真錢副本的請求：多帶 X-Executor-Account: live，簽章內容前面加 "live|" */
+async function callLive(baseUrl, method, path, body, { prefix = 'live|' } = {}) {
+  const raw = body !== undefined ? JSON.stringify(body) : '';
+  const ts = Date.now();
+  const res = await fetch(baseUrl + path, {
+    method,
+    headers: { 'content-type': 'application/json', 'x-executor-timestamp': String(ts), 'x-executor-signature': signRequest(ts, prefix + raw), 'x-executor-account': 'live' },
+    body: method === 'GET' ? undefined : raw,
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+test('真錢副本：沒設真錢金鑰 → 400；簽章沒加 live| → 401；不開放的端點 → 400', async () => {
+  setEmergencyStop(false);
+  const { baseUrl, close } = await startServer();
+  const bybit = { calls: [] };
+  stubBybitFetch(bybit);
+  try {
+    delete process.env.COACH_LIVE_API_KEY; delete process.env.COACH_LIVE_API_SECRET;
+    assert.equal((await callLive(baseUrl, 'GET', '/balance')).status, 400);
+    process.env.COACH_LIVE_API_KEY = 'lk'; process.env.COACH_LIVE_API_SECRET = 'ls';
+    assert.equal((await callLive(baseUrl, 'GET', '/balance', undefined, { prefix: '' })).status, 401, 'Demo 的簽章不能拿來打真錢');
+    assert.equal((await callLive(baseUrl, 'POST', '/emergency-stop', { tripped: true })).status, 400);
+    assert.equal((await callLive(baseUrl, 'POST', '/coach/order', {})).status, 400);
+    const pub = await fetch(baseUrl + '/position', { headers: { 'x-executor-account': 'live' } });
+    assert.equal(pub.status, 401, '真錢持倉要驗證');
+    assert.equal(bybit.calls.length, 0);
+  } finally { delete process.env.COACH_LIVE_API_KEY; delete process.env.COACH_LIVE_API_SECRET; globalThis.fetch = realFetch; await close(); }
+});
+
+test('真錢副本：/trade 打正式網、冪等跟 Demo 分開；已有倉位或掛單就不開；只收策略前綴', async () => {
+  setEmergencyStop(false);
+  const { baseUrl, close } = await startServer();
+  const bybit = { calls: [] };
+  stubBybitFetch(bybit);
+  process.env.COACH_LIVE_API_KEY = 'lk'; process.env.COACH_LIVE_API_SECRET = 'ls';
+  try {
+    const body = { signal_id: 'st:ETH:s:4h:zz1', symbol: 'ETHUSDT', side: 'Sell', qty: '1', leverage: '3', stop_loss: '2100', ladder: [] };
+    const demo = await call(baseUrl, 'POST', '/trade', body);
+    assert.equal(demo.body.orderId, 'order-123');
+    bybit.calls.length = 0;
+    const live = await callLive(baseUrl, 'POST', '/trade', body);
+    assert.equal(live.body.orderId, 'order-123', JSON.stringify(live.body));
+    assert.ok(!live.body.idempotent, 'Demo 下過同一個 signal_id，真錢還是要下');
+    const entry = bybit.calls.find((c) => c.url.includes('order/create'));
+    assert.match(entry.url, /^https:\/\/api\.bybit\.com/);
+    assert.equal((await callLive(baseUrl, 'POST', '/trade', body)).body.idempotent, true);
+
+    bybit.positions = [{ symbol: 'SOLUSDT', size: '3', side: 'Buy' }];
+    const held = await callLive(baseUrl, 'POST', '/trade', { ...body, signal_id: 'st:SOL:s:4h:zz1', symbol: 'SOLUSDT' });
+    assert.equal(held.body.skipped, 'live-has-position');
+    bybit.positions = []; bybit.openOrders = [{ orderLinkId: 'manual', symbol: 'SOLUSDT', orderId: 'm1' }];
+    const busy = await callLive(baseUrl, 'POST', '/trade', { ...body, signal_id: 'st:SOL:s:4h:zz2', symbol: 'SOLUSDT' });
+    assert.equal(busy.body.skipped, 'live-has-orders');
+    bybit.openOrders = [];
+    assert.equal((await callLive(baseUrl, 'POST', '/trade', { ...body, signal_id: 'cc:SOL:x', symbol: 'SOLUSDT' })).status, 400);
+  } finally { delete process.env.COACH_LIVE_API_KEY; delete process.env.COACH_LIVE_API_SECRET; globalThis.fetch = realFetch; await close(); }
+});
+
+test('真錢副本：/cancel-all 只取消策略自己的單，使用者手動掛單不碰', async () => {
+  setEmergencyStop(false);
+  const { baseUrl, close } = await startServer();
+  const bybit = { calls: [], openOrders: [{ orderLinkId: 'st:ETH:s:4h:zz1:leg:0', orderId: 'a' }, { orderLinkId: 'my-manual', orderId: 'b' }, { orderLinkId: 'lx:abc', orderId: 'c' }] };
+  stubBybitFetch(bybit);
+  process.env.COACH_LIVE_API_KEY = 'lk'; process.env.COACH_LIVE_API_SECRET = 'ls';
+  try {
+    const r = await callLive(baseUrl, 'POST', '/cancel-all', { symbol: 'ETHUSDT' });
+    assert.equal(r.body.ok, true);
+    assert.ok(!bybit.calls.some((c) => c.url.includes('cancel-all')), '真錢不能整個幣全取消');
+    const cancelled = bybit.calls.filter((c) => c.url.includes('/v5/order/cancel')).map((c) => c.body.orderId);
+    assert.deepEqual(cancelled, ['a', 'c']);
+    const leg = await callLive(baseUrl, 'POST', '/add-exit-leg', { symbol: 'ETHUSDT', side: 'Buy', qty: '1', price: '1900' });
+    assert.ok(leg.body.orderId);
+    assert.match(bybit.calls.at(-1).body.orderLinkId, /^lx:/);
+  } finally { delete process.env.COACH_LIVE_API_KEY; delete process.env.COACH_LIVE_API_SECRET; globalThis.fetch = realFetch; await close(); }
+});

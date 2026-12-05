@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { logger } from './logger.js';
+import { currentAccount } from './account.js';
 
 /** 跟 worker/index.js 的 bybitHmac 同一套規則：HMAC_SHA256(ts + apiKey + recvWindow + payload) */
 function sign(secret, message) {
@@ -22,6 +23,8 @@ function sign(secret, message) {
  */
 export async function bybitCall(method, path, params = {}, { retries = 0, acct = null } = {}) {
   // acct：改用另一組金鑰／主機（交易日誌查使用者真實帳戶用，只會是唯讀的 GET）
+  // 沒指定的話，真錢副本的請求（X-Executor-Account: live）用請求帶進來的真錢帳戶
+  acct = acct ?? currentAccount();
   const host = acct ? acct.host : config.bybitHost, apiKey = acct ? acct.key : config.bybitApiKey, apiSecret = acct ? acct.secret : config.bybitApiSecret;
   if (acct && method !== 'GET' && !acct.trade) throw new Error('交易日誌帳戶只能查詢');
   for (let attempt = 0; ; attempt++) {
@@ -228,6 +231,16 @@ export async function setStopLoss(symbol, stopLoss) {
 
 export async function cancelAllOrders(symbol) {
   return bybitCall('POST', '/v5/order/cancel-all', { category: 'linear', symbol }, { retries: 1 });
+}
+
+/** 某個幣現在還沒成交的委託（含條件單） */
+export async function getOpenOrders(symbol) {
+  const r = await bybitCall('GET', '/v5/order/realtime', { category: 'linear', symbol, openOnly: 0, limit: 50 }, { retries: 1 });
+  return r?.list ?? [];
+}
+
+export async function cancelOrder(symbol, orderId) {
+  return bybitCall('POST', '/v5/order/cancel', { category: 'linear', symbol, orderId }, { retries: 1 });
 }
 
 /** 冪等的 reduce-only 限價單——分批出場的每一段、以及補掛失敗腿都用這個 */

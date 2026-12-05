@@ -114,6 +114,9 @@ HMA_FLIP_MAX_OPEN = "3"
 #   張數不佔其他策略名額；它持有的幣其他策略不開，別人佔著的幣它也不碰。Executor 接真錢時一律不下單
 # 2026-10-25 使用者停掉唐奇安組合（上線三天虧約 12U，跌勢裡只做多）：關掉後 Worker 會把它還記著的持倉全部平掉、清掉紀錄
 DONCHIAN_ENABLED = "false"
+# 真錢副本（2026-12-05 使用者決定）：8 個策略的訊號同時下到真錢帳戶（Executor 的 COACH_LIVE 金鑰），每單 3%（同 BREAKOUT_RISK_PCT），Demo 照跑當對照組；
+# 打開後原本 9% 的真錢超級趨勢不再開新單（已開的照管到平倉）。要停真錢只要改成 "false" 再部署
+LIVE_MIRROR_ENABLED = "true"
 # BTC 大方向（2026-10-25 使用者決定「現在趨勢在哪就用哪一邊」，worker/regime.js）：BTC 4h 超級趨勢（ATR14、3 倍）翻多就只開多單、
 # 翻空就只開空單，套用 6 個順勢策略＋RSI 回歸＋HMA 翻轉（唐奇安不套用）；DIRECTION_FLIP_CLOSE＝跟大方向相反的單直接市價平掉。
 # 回測（alt-strategies --btc-filters=st4h，只過濾新單）：每筆平均 R 大多變好，但帳戶一組 11.2 倍→2.1 倍、另一組 3.4 倍→17.4 倍，不穩定；

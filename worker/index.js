@@ -200,13 +200,14 @@ import { handleAiAsk, aiStatus, aiSetBudget } from './ai.js';
 import { UPPER_TFS, GATE_BARS, structureOf, mtfGate } from '../src/smc/mtf-gate.js';
 import { trendExtraSignal, trendExtraIndicators, TREND_EXTRA_STOP_ATR } from '../src/strategies/trend-extra.js';
 import { analyze as coachAnalyze, structure as coachStructure, atrOf as coachAtr, coachState, coachFollow } from '../src/smc/coach.js';
-import { runCoachAuto, handleCoachAuto, autoCandidate, placeTrendLive, manageTrendLive, fillTrendFromCoach, trendWaitingSyms } from './coach-auto.js';
+import { runCoachAuto, handleCoachAuto, autoCandidate, placeTrendLive, manageTrendLive, fillTrendFromCoach, trendWaitingSyms, safeLev } from './coach-auto.js';
 import { sessionOf } from '../src/smc/sessions.js';
 import { coachCoins, handleCoachCoins } from './coach-coins.js';
 import { addReady, checkReady } from './coach-live5.js';
 import { gate as notifyGate, runDigest } from './notify.js';
 import { runDonchian, donchianHeld, handleDonchianStatus } from './donchian.js';
 import { btcRegime, regimeAllows, enforceRegime, REGIME_KEY } from './regime.js';
+import { prefixedKv, livePost } from './live-mirror.js';
 import { appTokenOk, loadCoachLive, saveCoachLive, trackCoachLive, coachLiveResponse, handleWatch, checkWatches, journalResponse, maybeDailyReport } from './coach-extras.js';
 
 const DEFAULTS = {
@@ -257,6 +258,9 @@ const DEFAULTS = {
   BREAKOUT_STOP_ATR: '2',
   BREAKOUT_TP_R: '1',            // 固定止盈 R，全部一次出場，不保本不追蹤
   BREAKOUT_LEVERAGE: '5',
+  // 真錢副本（2026-12-05）：8 個策略同一個訊號另外下到真錢帳戶（Executor 的 COACH_LIVE 金鑰），Demo 照跑
+  LIVE_MIRROR_ENABLED: 'false',
+  LIVE_MIRROR_RISK_PCT: '', // 留空＝跟 Demo 一樣用 BREAKOUT_RISK_PCT
   BREAKOUT_DIRECTIONS: 'long,short',
   BREAKOUT_MAX_DELAY_MIN: '30',  // K 棒收盤超過這麼久才看到就不進場（進場價跟回測差太多）
   BREAKOUT_BATCH_SIZE: '15',     // 每次 tick（2 分鐘）最多判斷幾檔，避免被交易所限流
@@ -742,6 +746,13 @@ async function run(env, { dry = false } = {}) {
   // BTC 大方向（worker/regime.js，2026-10-25 使用者決定）：8 個策略只開跟 BTC 4h 超級趨勢同邊的新單，反方向的單直接平掉
   const regime = await btcRegime(env, { fetchKlines: fetchKlinesAny }).catch(() => null);
   const regimeEnforce = dry ? null : await enforceRegime(env, regime, { trackedPositions, executorCall, postDiscord }).catch((e) => ({ error: e.message }));
+  // 真錢副本：平倉偵測、追蹤停損、大方向反向平倉也各跑一次（KV 有 live: 前綴，跟 Demo 分開）
+  const live = liveMirrorEnv(env);
+  const liveMirror = live && !dry ? {
+    closed: await checkClosedPositions(live).catch((e) => ({ error: e.message })),
+    trailing: await updateTrailingStops(live).catch((e) => ({ error: e.message })),
+    regime: await enforceRegime(live, regime, { trackedPositions, executorCall, postDiscord: livePost(postDiscord) }).catch((e) => ({ error: e.message })),
+  } : null;
   const breakout = await runBreakout(env, { dry, regime }).catch((e) => ({ error: e.message }));
   // 唐奇安通道組合（Demo 試跑）：每天 UTC 00:20 之後調倉一次（worker/donchian.js）
   const donchian = dry ? null : await runDonchian(env, { executorCall, getPrices, postDiscord, isAutoTradeEnabled, executorMode, trackedPositions }).catch((e) => ({ error: e.message }));
@@ -766,7 +777,7 @@ async function run(env, { dry = false } = {}) {
   const market = await getFreshMarket(env);
   const ageMin = (Date.now() - new Date(market.generatedAt).getTime()) / 60000;
   // 教練模式：照樣更新掃描結果（App 用），但不推原本的進場區到價提醒
-  if (cfg(env, 'SMC_PUSH_MODE') === 'coach') return { mode: 'coach', coach, coachAuto, trendFill, trendLive, live5, watches, daily, ageMinutes: Math.round(ageMin), closedPositions, trailingStops, breakout, donchian, regime: regime ? { dir: regime.dir, bar: new Date(regime.bar).toISOString(), stale: regime.stale } : null, regimeEnforce };
+  if (cfg(env, 'SMC_PUSH_MODE') === 'coach') return { mode: 'coach', liveMirror, coach, coachAuto, trendFill, trendLive, live5, watches, daily, ageMinutes: Math.round(ageMin), closedPositions, trailingStops, breakout, donchian, regime: regime ? { dir: regime.dir, bar: new Date(regime.bar).toISOString(), stale: regime.stale } : null, regimeEnforce };
   if (ageMin > Number(cfg(env, 'MAX_MARKET_AGE_MIN'))) {
     return { skipped: 'market-too-old', ageMinutes: Math.round(ageMin), closedPositions, trailingStops, breakout, donchian, regime: regime ? { dir: regime.dir, bar: new Date(regime.bar).toISOString(), stale: regime.stale } : null, regimeEnforce };
   }
@@ -1520,6 +1531,7 @@ async function isAutoTradeEnabled(env) {
  */
 const modeCache = new Map();
 async function executorMode(env) {
+  if (env.EXECUTOR_ACCOUNT === 'live') return 'live';
   if (!env.EXECUTOR_URL) return null;
   const hit = modeCache.get(env.EXECUTOR_URL);
   if (hit && Date.now() - hit.at < 300_000) return hit.mode;
@@ -1532,6 +1544,17 @@ async function executorMode(env) {
   if (mode) modeCache.set(env.EXECUTOR_URL, { mode, at: Date.now() });
   return mode;
 }
+/**
+ * 真錢副本（2026-12-05 使用者要的：Demo 整套搬到真錢、每單 3%、Demo 照跑當對照組）。
+ * 回傳一份「改接真錢帳戶」的 env：Executor 請求帶 live 標頭，KV 的部位／去重紀錄全部加 live: 前綴，
+ * 所以真錢的張數上限、追蹤停損、大方向平倉都跟 Demo 分開算，同一套程式跑兩次。LIVE_MIRROR_ENABLED 不是 true 回 null。
+ */
+function liveMirrorEnv(env) {
+  if (cfg(env, 'LIVE_MIRROR_ENABLED') !== 'true' || !env.SMC_KV || !env.EXECUTOR_URL || !env.EXECUTOR_HMAC_SECRET) return null;
+  const risk = String(cfg(env, 'LIVE_MIRROR_RISK_PCT') ?? '').trim();
+  return { ...env, EXECUTOR_ACCOUNT: 'live', SMC_KV: prefixedKv(env.SMC_KV, 'live:'), ...(risk ? { BREAKOUT_RISK_PCT: risk } : {}) };
+}
+
 const modeLabel = (mode) => (mode === 'live' ? '💰真錢' : mode === 'demo' ? 'Demo' : '帳戶模式未知');
 
 /** HMAC-SHA256，跟 executor/src/hmac.js 用同一套規則：HMAC(secret, timestamp字串 + rawBody字串) */
@@ -1559,13 +1582,16 @@ async function executorCall(env, method, path, { query, body } = {}) {
   }
   const raw = body !== undefined ? JSON.stringify(body) : '';
   const ts = String(Date.now());
-  const sig = await executorHmac(env.EXECUTOR_HMAC_SECRET, ts + raw);
+  // 真錢副本：多帶帳戶標頭，簽章內容前面加 "live|"（跟 executor/src/account.js 的 signPayload 一樣）
+  const live = env.EXECUTOR_ACCOUNT === 'live';
+  const sig = await executorHmac(env.EXECUTOR_HMAC_SECRET, ts + (live ? 'live|' : '') + raw);
   const res = await fetch(url, {
     method,
     headers: {
       'content-type': 'application/json',
       'x-executor-timestamp': ts,
       'x-executor-signature': sig,
+      ...(live ? { 'x-executor-account': 'live' } : {}),
     },
     body: method === 'GET' ? undefined : raw,
   });
@@ -2211,6 +2237,13 @@ async function runBreakoutInterval(env, interval, { dry, use, budget, regime = n
     const res = await breakoutOrder(env, sig, interval, barOpen);
     orders.push({ symbol: sig.symbol, strategy: sig.strategy, dir: sig.dir, ...res });
     if (res.orderId || res.error) await postDiscord(env, { ...buildBreakoutEmbed(sig, res, interval, res.account ?? await executorMode(env)), urgent: !res.orderId }).catch(() => {});
+    // 真錢副本：同一個訊號另外照真錢帳戶的張數／權益判斷一次（跟 Demo 那張下不下無關）
+    const liveEnv = liveMirrorEnv(env);
+    if (liveEnv) {
+      const lr = await breakoutOrder(liveEnv, sig, interval, barOpen).catch((e) => ({ error: e.message }));
+      orders.at(-1).live = lr;
+      if (lr.orderId || lr.error) await postDiscord(env, { ...buildBreakoutEmbed(sig, lr, interval, 'live'), urgent: !lr.orderId }).catch(() => {});
+    }
     // 超級趨勢另外在使用者的真錢帳戶下一張（跟 Demo 那張無關，各下各的）
     if (sig.strategy === 'st') {
       try {
@@ -2277,10 +2310,14 @@ async function breakoutOrder(env, sig, interval, barOpen) {
     const riskAmount = (equity * riskPct) / 100;
     let qty = roundStep(riskAmount / risk, qtyStep);
     let leverage = Math.min(Number(cfg(env, 'BREAKOUT_LEVERAGE')), maxLeverage);
+    // 真錢帳戶是逐倉：槓桿要低到強平價一定在停損外面（跟真錢超級趨勢同一套 safeLev）
+    const liveAcct = env.EXECUTOR_ACCOUNT === 'live';
+    if (liveAcct) leverage = Math.min(leverage, safeLev(risk / entry, maxLeverage));
     // 單筆保證金上限（跟 SMC 共用 AUTO_TRADE_MAX_MARGIN_PCT）：先拉高槓桿，還不夠才縮量
     const maxMargin = available * (Number(cfg(env, 'AUTO_TRADE_MAX_MARGIN_PCT')) / 100);
     if (maxMargin > 0 && (qty * entry) / leverage > maxMargin) {
-      leverage = Math.min(maxLeverage, Math.max(leverage, Math.ceil((qty * entry) / maxMargin)));
+      const cap = liveAcct ? Math.min(maxLeverage, safeLev(risk / entry, maxLeverage)) : maxLeverage;
+      leverage = Math.min(cap, Math.max(leverage, Math.ceil((qty * entry) / maxMargin)));
       if ((qty * entry) / leverage > maxMargin) qty = roundStep((maxMargin * leverage) / entry, qtyStep);
     }
     if (!(qty >= minQty)) return { error: `算出數量 ${qty} 小於最小下單量 ${minQty}` };
@@ -2299,6 +2336,7 @@ async function breakoutOrder(env, sig, interval, barOpen) {
         ladder: isEma ? [] : [{ name: 'TP1', price: String(roundTick(tp, tickSize)), qty: String(qty) }],
       },
     });
+    if (trade.skipped) return { skipped: trade.skipped }; // 真錢帳戶這個幣已經有倉位／掛單（使用者自己的），不開
     if (trade.error) return { error: trade.error };
     const ladder = (trade.ladder || []).map((leg) => ({ name: leg.name, price: leg.price, fraction: 1, qty: leg.qty, ...(leg.orderId ? { orderId: leg.orderId } : { error: leg.error }) }));
     const account = await executorMode(env);

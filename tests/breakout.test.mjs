@@ -103,7 +103,7 @@ function stub({ discord, executor, lastPrice = 105 }) {
     if (u.includes('discord')) { discord.push(JSON.parse(init.body)); return new Response(null, { status: 204 }); }
     if (u.startsWith(EXECUTOR_URL)) {
       const body = init.body ? JSON.parse(init.body) : null;
-      executor.calls.push({ url: u, body });
+      executor.calls.push({ url: u, body, account: init.headers?.['x-executor-account'] });
       if (u.includes('/balance')) return j({ totalAvailableBalance: 1000, totalWalletBalance: 1000 });
       if (u.includes('/instrument')) return j({ qtyStep: 0.01, minQty: 0.01, tickSize: 0.01, maxLeverage: 25 });
       if (u.includes('/position')) return j({ positions: executor.positions ?? [] });
@@ -245,4 +245,44 @@ test('Worker 突破：同一個幣一直被限流，試滿次數就放棄，不�
   assert.match(last.breakout.gaveUp[0], /^ABCUSDT：/);
   assert.equal((await runWorker(env)).breakout.skipped, 'already-checked');
   rateLimited.clear();
+});
+
+test('真錢副本：同一個訊號 Demo、真錢各下一張，真錢帶 live 標頭、部位記在 live: 前綴、槓桿低到強平在停損外', async () => {
+  const discord = [];
+  const executor = { calls: [] };
+  stub({ discord, executor });
+  const env = makeEnv({}, { LIVE_MIRROR_ENABLED: 'true' });
+  const out = await runWorker(env);
+  const trades = executor.calls.filter((c) => c.url.endsWith('/trade'));
+  assert.equal(trades.length, 2);
+  assert.deepEqual(trades.map((t) => t.account ?? 'demo'), ['demo', 'live']);
+  assert.equal(trades[0].body.signal_id, trades[1].body.signal_id, '同一個 signal_id，Executor 那邊冪等分開記');
+  assert.equal(out.breakout.orders[0].live.orderId, 'bo-order');
+  assert.equal(out.breakout.orders[0].live.account, 'live');
+  assert.ok(await env.SMC_KV.get('open-pos:ABCUSDT:long'));
+  const livePos = JSON.parse(await env.SMC_KV.get('live:open-pos:ABCUSDT:long'));
+  assert.equal(livePos.account, 'live');
+  const stopDist = (105 - Number(trades[1].body.stop_loss)) / 105;
+  assert.ok(Number(trades[1].body.leverage) <= Math.floor(1 / (stopDist * 1.3 + 0.01)), '逐倉槓桿上限');
+  assert.ok(discord.some((d) => JSON.stringify(d).includes('💰真錢')));
+  // 真錢的部位不會被 Demo 的平倉偵測當成自己的；真錢那邊交易所沒這個倉位 → 下一輪真錢自己偵測到平倉
+  executor.positions = [{ symbol: 'ABCUSDT', side: 'Buy', size: '1' }];
+  await runWorker(env);
+  assert.ok(await env.SMC_KV.get('open-pos:ABCUSDT:long'));
+});
+
+test('真錢副本：真錢帳戶這個幣已經有使用者的倉位 → Executor 回 skipped，不算失敗、不記部位', async () => {
+  const executor = { calls: [] };
+  const discord = [];
+  stub({ discord, executor });
+  const base = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).endsWith('/trade') && init.headers?.['x-executor-account'] === 'live') return new Response(JSON.stringify({ skipped: 'live-has-position', error: '已經有倉位' }), { status: 200 });
+    return base(url, init);
+  };
+  const env = makeEnv({}, { LIVE_MIRROR_ENABLED: 'true' });
+  const out = await runWorker(env);
+  assert.equal(out.breakout.orders[0].live.skipped, 'live-has-position');
+  assert.equal(await env.SMC_KV.get('live:open-pos:ABCUSDT:long'), null);
+  assert.ok(!discord.some((d) => JSON.stringify(d).includes('💰真錢')));
 });
