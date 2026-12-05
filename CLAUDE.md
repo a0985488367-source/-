@@ -42,6 +42,7 @@
   `LIVE_MIRROR_RISK_PCT` 留空＝同 `BREAKOUT_RISK_PCT`。真錢槓桿用 `safeLev`（逐倉，強平在停損外）。
   Executor：請求帶 `X-Executor-Account: live`、簽章內容前面加 `live|`，就整個請求切到 `COACH_LIVE_API_*` 帳戶（`executor/src/account.js`，AsyncLocalStorage）；
   真錢只收策略前綴的 signal_id、冪等記 `live:<id>`、這個幣已經有倉位或掛單（使用者手動單、舊的 ct: 單）就回 `skipped` 不開、取消委託只取消自己前綴的單。
+  真錢補單（`liveCatchUp`，`LIVE_CATCHUP_HOURS` 預設 2，使用者要的）：Demo 還開著、開倉 2 小時內、真錢這個幣沒單的，用 Demo 的停損價在真錢補進場；已往有利方向跑 >0.5R 或離停損 <0.5R 不補，每幣每根只試一次（KV `live:catchup:done:*`），真錢沒錢時不記、之後再補；補單結果推一則緊急通知。
   打開後 `loadTrendLiveCfg` 一律 `enabled=false`：舊的 9% 真錢超級趨勢不再開新單，已開的 ct: 單照管到平倉。兩天報告、權益警報還是只看 Demo。
 - 策略／評分規則的改動要先用 `scripts/research/` 的回測（GitHub Actions `research.yml`）驗證，
   前後半段資料都成立才上線；這個環境連不到交易所，回測只能在 Actions 上跑。
