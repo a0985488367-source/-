@@ -2,6 +2,8 @@ import { logger } from './logger.js';
 import { handleCoachOrder, handleCoachCancel, handleCoachState, handleCoachLeverage, handleCoachMarket, handleCoachSetStop, handleCoachUniverse } from './coach.js';
 import { verifyRequest } from './hmac.js';
 import { handleDcAdjust } from './donchian.js';
+import { coachAccount } from './coach.js';
+import { runWithAccount, signPayload } from './account.js';
 import {
   handleTrade, handleAddExitLeg, handleSetStop, handleCancelAll, handleClose,
   handlePosition, handleBalance, handleInstrument, handleHealth, handleEmergencyStop, handleHistory, handleJournal, handleLedger,
@@ -42,7 +44,7 @@ const AUTHENTICATED_ROUTES = new Map([
 
 /** GET 系列的驗證端點沒有 body，簽章用空字串當 payload；驗證失敗一律回 401，不透露細節（避免幫攻擊者除錯簽章） */
 async function checkAuth(req, res, rawBody) {
-  const result = verifyRequest(req.headers['x-executor-timestamp'], req.headers['x-executor-signature'], rawBody);
+  const result = verifyRequest(req.headers['x-executor-timestamp'], req.headers['x-executor-signature'], signPayload(accountKind(req), rawBody));
   if (!result.ok) {
     logger.warn('請求驗證失敗', { path: req.url, reason: result.reason, ip: req.socket?.remoteAddress });
     res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: '未授權' }));
@@ -51,7 +53,30 @@ async function checkAuth(req, res, rawBody) {
   return true;
 }
 
+const accountKind = (req) => (req.headers['x-executor-account'] ? String(req.headers['x-executor-account']).trim().toLowerCase() : '');
+
+/** 真錢副本（X-Executor-Account: live）可以用的端點；緊急停止、教練、唐奇安這些各有自己的帳戶規則，不開放 */
+const LIVE_ROUTES = new Set([
+  'POST /trade', 'POST /add-exit-leg', 'POST /set-stop', 'POST /cancel-all', 'POST /close',
+  'GET /position', 'GET /balance', 'GET /instrument', 'GET /history', 'GET /ledger',
+]);
+
 async function router(req, res) {
+  const kind = accountKind(req);
+  if (!kind) return routeRequest(req, res);
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const key = `${req.method} ${url.pathname}`;
+  const deny = (status, error) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error }));
+  if (kind !== 'live') return deny(400, `不認得的帳戶 ${kind}`);
+  if (!LIVE_ROUTES.has(key)) return deny(400, `真錢副本不能用 ${key}`);
+  const acct = coachAccount('live');
+  if (!acct) return deny(400, '真錢帳戶沒有設定金鑰（COACH_LIVE_API_KEY／SECRET）');
+  // 持倉在 Demo 是公開查詢，真錢一律要驗證
+  if (key === 'GET /position' && !(await checkAuth(req, res, ''))) return;
+  return runWithAccount({ ...acct, mirror: true }, () => routeRequest(req, res));
+}
+
+async function routeRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const key = `${req.method} ${url.pathname}`;
 

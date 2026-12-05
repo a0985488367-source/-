@@ -7,7 +7,19 @@ import {
   getBalance, getInstrument, getPositions, setLeverage, setStopLoss,
   cancelAllOrders, placeReduceOnlyLimit, placeMarketEntry, bybitCall,
   getExecutions, getClosedPnl, getJournal, getTransactionLog, getWalletCoins,
+  getOpenOrders, cancelOrder,
 } from './bybit.js';
+import { isLiveMirror, isOurLink } from './account.js';
+
+/**
+ * 取消委託：Demo 照原本一次全取消；真錢副本只取消我們自己的單（orderLinkId 是策略前綴的），
+ * 使用者在真錢帳戶自己掛的單不碰。
+ */
+async function cancelOurs(symbol) {
+  if (!isLiveMirror()) return cancelAllOrders(symbol);
+  const orders = await getOpenOrders(symbol);
+  for (const o of orders.filter((x) => isOurLink(x.orderLinkId))) await cancelOrder(symbol, o.orderId);
+}
 
 const json = (res, status, obj) => {
   const body = JSON.stringify(obj, null, 2);
@@ -49,15 +61,28 @@ export async function handleTrade(req, res, body) {
   if (missing) return json(res, 400, { error: missing });
 
   const { signal_id: signalId, symbol, side, qty, leverage, stop_loss: stopLoss, ladder = [] } = body;
+  const live = isLiveMirror();
+  // 真錢副本跟 Demo 用同一個 signal_id，冪等紀錄要分開記，不然 Demo 下過的真錢就不會下
+  const idemKey = live ? `live:${signalId}` : signalId;
 
-  if (idempotencyStore.has(signalId)) {
-    logger.info('signal_id 已經處理過，直接回傳原本的結果，不會重複下單', { signalId });
-    return json(res, 200, { ...idempotencyStore.get(signalId), idempotent: true });
+  if (live && !isOurLink(signalId)) return json(res, 400, { error: `真錢副本只接受策略的 signal_id（收到 ${signalId}）` });
+
+  if (idempotencyStore.has(idemKey)) {
+    logger.info('signal_id 已經處理過，直接回傳原本的結果，不會重複下單', { signalId, live });
+    return json(res, 200, { ...idempotencyStore.get(idemKey), idempotent: true });
   }
 
   if (!requireHealthy(res)) return;
 
   try {
+    // 真錢帳戶也是使用者手動下單的帳戶：這個幣已經有倉位（手動單、舊的真錢超級趨勢單）或有掛單，就不開，
+    // 不然單向持倉會跟原本的倉位疊在一起，之後搬停損／平倉也會動到使用者的單。這種跳過不記冪等，下一個訊號還能再判斷。
+    if (live) {
+      const [held, open] = await Promise.all([getPositions(symbol), getOpenOrders(symbol)]);
+      if (held.length) return json(res, 200, { skipped: 'live-has-position', error: `真錢帳戶 ${symbol} 已經有倉位，不開` });
+      if (open.length) return json(res, 200, { skipped: 'live-has-orders', error: `真錢帳戶 ${symbol} 有掛單，不開` });
+    }
+
     await setLeverage(symbol, leverage);
 
     const order = await placeMarketEntry({ symbol, side, qty, stopLoss, orderLinkId: signalId });
@@ -81,7 +106,7 @@ export async function handleTrade(req, res, body) {
     }
 
     const result = { orderId: order?.orderId, orderLinkId: signalId, qty, leverage, ladder: legResults };
-    idempotencyStore.set(signalId, result);
+    idempotencyStore.set(idemKey, result);
     logger.info('下單完成', { signalId, symbol, side, qty, orderId: order?.orderId });
     return json(res, 200, result);
   } catch (e) {
@@ -90,7 +115,7 @@ export async function handleTrade(req, res, body) {
     // 重送同一個請求就再試一次（可能是保證金不足這種重試也沒用的錯誤，
     // 也可能是進場單真的沒下成——不管哪種，同一個 signal_id 的決策只
     // 執行一次，之後有新訊號會有新的 signal_id）。
-    idempotencyStore.set(signalId, result);
+    idempotencyStore.set(idemKey, result);
     logger.error('下單失敗', { signalId, symbol, error: e.message });
     return json(res, 200, result); // 200：這是「有結果、結果是失敗」，不是 HTTP 層級的錯誤
   }
@@ -103,7 +128,9 @@ export async function handleAddExitLeg(req, res, body) {
   if (!requireHealthy(res)) return;
 
   try {
-    const order = await placeReduceOnlyLimit(body);
+    // 真錢副本補掛的出場單也要帶我們的前綴，之後取消委託才認得出來
+    const leg = isLiveMirror() && !body.orderLinkId ? { ...body, orderLinkId: `lx:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}` } : body;
+    const order = await placeReduceOnlyLimit(leg);
     return json(res, 200, { orderId: order?.orderId });
   } catch (e) {
     return json(res, 200, { error: e.message });
@@ -131,7 +158,7 @@ export async function handleCancelAll(req, res, body) {
   if (!requireHealthy(res)) return;
 
   try {
-    await cancelAllOrders(body.symbol);
+    await cancelOurs(body.symbol);
     return json(res, 200, { ok: true });
   } catch (e) {
     return json(res, 200, { error: e.message });
@@ -153,7 +180,7 @@ export async function handleClose(req, res, body) {
     const positions = await getPositions(body.symbol);
     if (!positions.length) return json(res, 200, { ok: true, note: '目前沒有這個 symbol 的持倉，不用平' });
 
-    await cancelAllOrders(body.symbol).catch(() => {});
+    await cancelOurs(body.symbol).catch(() => {});
     const closed = [];
     for (const pos of positions) {
       const order = await bybitCall('POST', '/v5/order/create', {
@@ -164,7 +191,7 @@ export async function handleClose(req, res, body) {
       closed.push({ side: pos.side, qty: pos.size, orderId: order?.orderId });
     }
     // quiet：Worker 的大方向翻轉平倉自己會整理通知，不用每個幣再推一則
-    if (!body.quiet) await alertDiscord(`⚠️ **手動平倉**：${body.symbol} 已用市價全部平掉（${closed.map((c) => `${c.side} ${c.qty}`).join('、')}）`);
+    if (!body.quiet) await alertDiscord(`⚠️ **手動平倉${isLiveMirror() ? '（💰真錢）' : ''}**：${body.symbol} 已用市價全部平掉（${closed.map((c) => `${c.side} ${c.qty}`).join('、')}）`);
     return json(res, 200, { ok: true, closed });
   } catch (e) {
     return json(res, 200, { error: e.message });

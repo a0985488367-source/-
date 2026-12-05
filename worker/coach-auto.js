@@ -270,7 +270,13 @@ const TL_CFG_KEY = 'trendlive:cfg';
 const TL_TRADES_KEY = 'trendlive:trades';
 export const TREND_LIVE_DEFAULT = { enabled: true, riskPct: 0.09, maxOpen: 5, strategies: ['st'], maxLev: 50, maxNotional: 6000, entry: 'coach', waitH: 24 };
 const TL_NAME = { st: '超級趨勢', ema: 'EMA 交叉', macd: 'MACD 零軸', gc: '黃金交叉' };
-export async function loadTrendLiveCfg(env) { return { ...TREND_LIVE_DEFAULT, ...(await kvJson(env, TL_CFG_KEY, {})) }; }
+export async function loadTrendLiveCfg(env) {
+  const c = { ...TREND_LIVE_DEFAULT, ...(await kvJson(env, TL_CFG_KEY, {})) };
+  // 2026-12-05 使用者決定：整套策略上真錢（真錢副本，每單 3%）後，這個 9% 的真錢超級趨勢併進去——不再開新單、等教練的也放棄，
+  // 已經開著的 ct: 單照樣由 manageTrendLive 管到平倉
+  if (env.LIVE_MIRROR_ENABLED === 'true') c.enabled = false;
+  return c;
+}
 
 /**
  * 順勢策略有訊號時呼叫。回傳 null＝這個策略不上真錢

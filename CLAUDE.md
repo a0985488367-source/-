@@ -36,6 +36,13 @@
   Demo 照跑，真錢每單風險 9%、最多 5 張、跟教練共用真錢帳戶，App／coach-auto.yml 可以關（KV `trendlive:cfg`）。
   2026-10-15 起真錢的超級趨勢改成「教練找進場點」（`entry: 'coach'`，沒回測、使用者決定直接上）：翻多／翻空先記成 waiting，
   24 小時內 15m～1h 有同方向教練劇本剛回踩才用教練停損市價進（`fillTrendFromCoach`），保本／追蹤照 4h 的 2 ATR（riskBase）算；Demo 照原本市價進當對照組。
+- 2026-12-05 起「真錢副本」（使用者決定：Demo 整套 8 個策略搬到真錢、每單 3%、Demo 照跑當對照組、原本 9% 的真錢超級趨勢併進來）：
+  `LIVE_MIRROR_ENABLED=true` 時 `runBreakoutInterval` 每個訊號 Demo 下完，再用 `liveMirrorEnv(env)` 對真錢帳戶下一次（`breakoutOrder` 同一套判斷），
+  `run()` 也對真錢跑平倉偵測、追蹤停損、大方向平倉。真錢 env 的 KV 全部加 `live:` 前綴（`worker/live-mirror.js` 的 `prefixedKv`），張數上限、部位紀錄跟 Demo 分開；
+  `LIVE_MIRROR_RISK_PCT` 留空＝同 `BREAKOUT_RISK_PCT`。真錢槓桿用 `safeLev`（逐倉，強平在停損外）。
+  Executor：請求帶 `X-Executor-Account: live`、簽章內容前面加 `live|`，就整個請求切到 `COACH_LIVE_API_*` 帳戶（`executor/src/account.js`，AsyncLocalStorage）；
+  真錢只收策略前綴的 signal_id、冪等記 `live:<id>`、這個幣已經有倉位或掛單（使用者手動單、舊的 ct: 單）就回 `skipped` 不開、取消委託只取消自己前綴的單。
+  打開後 `loadTrendLiveCfg` 一律 `enabled=false`：舊的 9% 真錢超級趨勢不再開新單，已開的 ct: 單照管到平倉。兩天報告、權益警報還是只看 Demo。
 - 策略／評分規則的改動要先用 `scripts/research/` 的回測（GitHub Actions `research.yml`）驗證，
   前後半段資料都成立才上線；這個環境連不到交易所，回測只能在 Actions 上跑。
   **策略改動要先把回測數據給使用者看，由使用者決定要不要上線**（只動回測工具的可以直接合併）。
