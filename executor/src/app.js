@@ -4,6 +4,7 @@ import { verifyRequest } from './hmac.js';
 import { handleDcAdjust } from './donchian.js';
 import { coachAccount } from './coach.js';
 import { runWithAccount, signPayload } from './account.js';
+import { handleGuardianPositions } from './guardian.js';
 import {
   handleTrade, handleAddExitLeg, handleSetStop, handleCancelAll, handleClose,
   handlePosition, handleBalance, handleAccountInfo, handleInstrument, handleHealth, handleEmergencyStop, handleHistory, handleJournal, handleLedger,
@@ -98,6 +99,8 @@ async function routeRequest(req, res) {
     if (!(await checkAuth(req, res, ''))) return;
     return handleLedger(req, res, Object.fromEntries(url.searchParams));
   }
+  // Guardian 唯讀盯單：只認 guardian-private 的 GitHub OIDC 身分，只查真錢唯讀金鑰的持倉方向（guardian.js）
+  if (key === 'GET /guardian/positions') return handleGuardianPositions(req, res);
   if (key === 'GET /journal') {
     if (!(await checkAuth(req, res, ''))) return;
     return handleJournal(req, res, Object.fromEntries(url.searchParams));
