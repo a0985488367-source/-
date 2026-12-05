@@ -280,6 +280,26 @@ export async function handleLedger(req, res, query) {
   return json(res, 200, out);
 }
 
+/**
+ * GET /account-info —— 查這把金鑰是哪個帳戶（UID、是不是子帳戶、權限）和資金帳戶的 USDT（唯讀）。
+ * 用來查「真錢明明有錢卻讀到 0」：金鑰可能是另一個子帳戶，或錢放在資金帳戶不是統一交易帳戶。不回傳金鑰本身。
+ */
+export async function handleAccountInfo(req, res) {
+  const out = { errors: {} };
+  try {
+    const k = await bybitCall('GET', '/v5/user/query-api', {}, { retries: 1 });
+    out.uid = k?.userID ?? null; out.parentUid = k?.parentUid ?? null; out.isSubAccount = !!(k?.parentUid && String(k.parentUid) !== '0');
+    out.readOnly = k?.readOnly === 1; out.note = k?.note ?? ''; out.permissions = k?.permissions ?? null; out.unified = k?.unified ?? null; out.uta = k?.uta ?? null;
+  } catch (e) { out.errors.key = e.message; }
+  for (const type of ['FUND', 'UNIFIED', 'CONTRACT']) {
+    try {
+      const r = await bybitCall('GET', '/v5/asset/transfer/query-account-coins-balance', { accountType: type, coin: 'USDT' }, { retries: 1 });
+      out[type] = Number(r?.balance?.[0]?.walletBalance ?? 0);
+    } catch (e) { out.errors[type] = e.message; }
+  }
+  return json(res, 200, out);
+}
+
 /** GET /balance */
 export async function handleBalance(req, res) {
   try {

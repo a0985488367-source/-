@@ -6,7 +6,7 @@ import { coachAccount } from './coach.js';
 import { runWithAccount, signPayload } from './account.js';
 import {
   handleTrade, handleAddExitLeg, handleSetStop, handleCancelAll, handleClose,
-  handlePosition, handleBalance, handleInstrument, handleHealth, handleEmergencyStop, handleHistory, handleJournal, handleLedger,
+  handlePosition, handleBalance, handleAccountInfo, handleInstrument, handleHealth, handleEmergencyStop, handleHistory, handleJournal, handleLedger,
 } from './routes.js';
 
 const MAX_BODY_BYTES = 64 * 1024; // 交易指令的 payload 很小，64KB 綽綽有餘，順便擋掉異常大的請求
@@ -58,7 +58,7 @@ const accountKind = (req) => (req.headers['x-executor-account'] ? String(req.hea
 /** 真錢副本（X-Executor-Account: live）可以用的端點；緊急停止、教練、唐奇安這些各有自己的帳戶規則，不開放 */
 const LIVE_ROUTES = new Set([
   'POST /trade', 'POST /add-exit-leg', 'POST /set-stop', 'POST /cancel-all', 'POST /close',
-  'GET /position', 'GET /balance', 'GET /instrument', 'GET /history', 'GET /ledger',
+  'GET /position', 'GET /balance', 'GET /account-info', 'GET /instrument', 'GET /history', 'GET /ledger',
 ]);
 
 async function router(req, res) {
@@ -85,6 +85,10 @@ async function routeRequest(req, res) {
   if (key === 'GET /balance') {
     if (!(await checkAuth(req, res, ''))) return;
     return handleBalance(req, res);
+  }
+  if (key === 'GET /account-info') {
+    if (!(await checkAuth(req, res, ''))) return;
+    return handleAccountInfo(req, res);
   }
   if (key === 'GET /history') {
     if (!(await checkAuth(req, res, ''))) return;

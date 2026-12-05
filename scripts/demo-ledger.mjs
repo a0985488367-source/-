@@ -34,6 +34,15 @@ async function executorGet(path) {
 }
 
 (async () => {
+if (process.env.ACCOUNT === 'live') {
+  // 真錢：先印這把金鑰是哪個帳戶、各帳戶 USDT 在哪（查「明明有錢卻讀到 0」）
+  try {
+    const i = await executorGet('/account-info');
+    log(`## 真錢金鑰：UID ${i.uid ?? '?'}${i.isSubAccount ? `（子帳戶，主帳戶 UID ${i.parentUid}）` : '（主帳戶）'}${i.readOnly ? '・唯讀' : ''}${i.note ? `・備註「${i.note}」` : ''}`);
+    log(`USDT：資金帳戶 ${i.FUND ?? '查不到'}、統一交易帳戶 ${i.UNIFIED ?? '查不到'}、舊合約帳戶 ${i.CONTRACT ?? '查不到'}`);
+    if (Object.keys(i.errors || {}).length) log(`查詢錯誤：${Object.entries(i.errors).map(([k, v]) => `${k} ${String(v).slice(0, 80)}`).join('；')}`);
+  } catch (e) { log(`查真錢帳戶資訊失敗：${e.message}`); }
+}
   if (!EXEC || !SECRET) throw new Error('缺少 EXECUTOR_URL 或 EXECUTOR_HMAC_SECRET');
   const [hist, bal, pos, status] = await Promise.all([
     executorGet(`/history?days=${DAYS}`),
