@@ -523,6 +523,13 @@ async function handleFetch(request, env, ctx) {
     if ((url.pathname === '/journal' || url.pathname === '/watch' || url.pathname === '/coach-auto' || url.pathname === '/coach-coins') && request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: { ...CORS_HEADERS, 'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type, x-app-token', 'access-control-max-age': '86400' } });
     }
+    // Guardian 唯讀盯單（2026-12-06）：原樣轉給 Executor 的 /guardian/positions；身分（GitHub OIDC，只認 guardian-private）和唯讀查詢都在 Executor 驗
+    if (url.pathname === '/guardian/positions' && request.method === 'GET') {
+      if (!env.EXECUTOR_URL) return json({ ok: false, code: 'EXECUTOR_NOT_SET' }, { status: 503 });
+      const r = await fetch(`${env.EXECUTOR_URL.replace(/\/$/, '')}/guardian/positions`, { headers: { authorization: request.headers.get('authorization') || '' }, signal: AbortSignal.timeout(20000) }).catch(() => null);
+      if (!r) return json({ ok: false, code: 'EXECUTOR_UNREACHABLE' }, { status: 502, headers: { 'cache-control': 'no-store' } });
+      return new Response(await r.text(), { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
     if (url.pathname === '/coach-live') return json(await coachLiveResponse(env), { headers: { 'cache-control': 'no-store' } });
     // 最近的 Discord 推播結果（成功／被限流／錯誤）
     if (url.pathname === '/discord-log') return json({ webhook: !!env.DISCORD_WEBHOOK_URL, log: env.SMC_KV ? JSON.parse((await env.SMC_KV.get('discord:log')) || '[]') : [] }, { headers: { 'cache-control': 'no-store' } });
