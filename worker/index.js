@@ -2243,6 +2243,10 @@ async function runBreakoutInterval(env, interval, { dry, use, budget, regime = n
       const lr = await breakoutOrder(liveEnv, sig, interval, barOpen).catch((e) => ({ error: e.message }));
       orders.at(-1).live = lr;
       if (lr.orderId || lr.error) await postDiscord(env, { ...buildBreakoutEmbed(sig, lr, interval, 'live'), urgent: !lr.orderId }).catch(() => {});
+      else if (lr.skipped === 'live-no-balance' && !(await liveEnv.SMC_KV.get('nobal:notice'))) {
+        await liveEnv.SMC_KV.put('nobal:notice', '1', { expirationTtl: 12 * 3600 });
+        await postDiscord(env, { urgent: true, content: '💰 真錢帳戶（統一交易帳戶）是 0 USDT，真錢副本的單都先跳過，Demo 照跑。把 USDT 轉進統一交易帳戶後就會自動開始下單。（12 小時提醒一次）' }).catch(() => {});
+      }
     }
     // 超級趨勢另外在使用者的真錢帳戶下一張（跟 Demo 那張無關，各下各的）
     if (sig.strategy === 'st') {
@@ -2299,7 +2303,8 @@ async function breakoutOrder(env, sig, interval, barOpen) {
     const { qtyStep, minQty, tickSize, maxLeverage } = instrument;
     const available = Number(wallet.totalAvailableBalance ?? 0);
     const equity = Number(wallet.totalWalletBalance ?? available);
-    if (!(equity > 0)) return { error: '帳戶餘額為 0' };
+    // 真錢帳戶沒錢：不算下單失敗（不然每個訊號都推一則緊急通知），呼叫端 12 小時提醒一次
+    if (!(equity > 0)) return env.EXECUTOR_ACCOUNT === 'live' ? { skipped: 'live-no-balance' } : { error: '帳戶餘額為 0' };
 
     const long = sig.dir === 'long';
     const plan = altPlan(env, sig, Number(prices[sig.symbol]) || sig.close);
@@ -2456,7 +2461,7 @@ function buildBreakoutEmbed(sig, res, interval, mode = null) {
   return {
     username: 'SMC 即時守門員',
     embeds: [{
-      title: `${isEma ? '📈' : sig.strategy === 'fakeout' ? '🔄' : '🚀'} ${base}/USDT ${interval} ${name}${long ? '做多' : '做空'}${ok ? ` · 🤖 已下單（${modeLabel(mode)}）` : ''}`,
+      title: `${isEma ? '📈' : sig.strategy === 'fakeout' ? '🔄' : '🚀'} ${base}/USDT ${interval} ${name}${long ? '做多' : '做空'}${ok ? ` · 🤖 已下單（${modeLabel(mode)}）` : mode === 'live' ? '（💰真錢）' : ''}`,
       color: ok ? (long ? 0x26a69a : 0xef5350) : 0x9e9e9e,
       description: !ok
         ? `有${name}訊號，但下單失敗：${res.error}`
