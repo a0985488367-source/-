@@ -261,6 +261,7 @@ const DEFAULTS = {
   // 真錢副本（2026-12-05）：8 個策略同一個訊號另外下到真錢帳戶（Executor 的 COACH_LIVE 金鑰），Demo 照跑
   LIVE_MIRROR_ENABLED: 'false',
   LIVE_MIRROR_RISK_PCT: '', // 留空＝跟 Demo 一樣用 BREAKOUT_RISK_PCT
+  LIVE_CATCHUP_HOURS: '2', // 補單：Demo 開了、真錢沒開到的單，開倉後幾小時內還能補（0＝不補）
   BREAKOUT_DIRECTIONS: 'long,short',
   BREAKOUT_MAX_DELAY_MIN: '30',  // K 棒收盤超過這麼久才看到就不進場（進場價跟回測差太多）
   BREAKOUT_BATCH_SIZE: '15',     // 每次 tick（2 分鐘）最多判斷幾檔，避免被交易所限流
@@ -752,6 +753,7 @@ async function run(env, { dry = false } = {}) {
     closed: await checkClosedPositions(live).catch((e) => ({ error: e.message })),
     trailing: await updateTrailingStops(live).catch((e) => ({ error: e.message })),
     regime: await enforceRegime(live, regime, { trackedPositions, executorCall, postDiscord: livePost(postDiscord) }).catch((e) => ({ error: e.message })),
+    catchUp: await liveCatchUp(env, live, regime).catch((e) => ({ error: e.message })),
   } : null;
   const breakout = await runBreakout(env, { dry, regime }).catch((e) => ({ error: e.message }));
   // 唐奇安通道組合（Demo 試跑）：每天 UTC 00:20 之後調倉一次（worker/donchian.js）
@@ -779,7 +781,7 @@ async function run(env, { dry = false } = {}) {
   // 教練模式：照樣更新掃描結果（App 用），但不推原本的進場區到價提醒
   if (cfg(env, 'SMC_PUSH_MODE') === 'coach') return { mode: 'coach', liveMirror, coach, coachAuto, trendFill, trendLive, live5, watches, daily, ageMinutes: Math.round(ageMin), closedPositions, trailingStops, breakout, donchian, regime: regime ? { dir: regime.dir, bar: new Date(regime.bar).toISOString(), stale: regime.stale } : null, regimeEnforce };
   if (ageMin > Number(cfg(env, 'MAX_MARKET_AGE_MIN'))) {
-    return { skipped: 'market-too-old', ageMinutes: Math.round(ageMin), closedPositions, trailingStops, breakout, donchian, regime: regime ? { dir: regime.dir, bar: new Date(regime.bar).toISOString(), stale: regime.stale } : null, regimeEnforce };
+    return { skipped: 'market-too-old', ageMinutes: Math.round(ageMin), liveMirror, closedPositions, trailingStops, breakout, donchian, regime: regime ? { dir: regime.dir, bar: new Date(regime.bar).toISOString(), stale: regime.stale } : null, regimeEnforce };
   }
 
   const minScore = Number(cfg(env, 'MIN_SCORE'));
@@ -788,7 +790,7 @@ async function run(env, { dry = false } = {}) {
   const pushIvs = String(cfg(env, 'SMC_PUSH_INTERVALS')).split(',').map((x) => x.trim()).filter(Boolean);
   const watch = market.rows.filter((r) => r.valid && r.status === 'waiting' && r.score >= minScore && (!only.length || only.includes(r.symbol))
     && (!pushIvs.length || pushIvs.includes(r.interval)));
-  if (!watch.length) return { checked: 0, alerts: 0, ageMinutes: Math.round(ageMin), closedPositions, trailingStops, breakout, donchian, regime: regime ? { dir: regime.dir, bar: new Date(regime.bar).toISOString(), stale: regime.stale } : null, regimeEnforce };
+  if (!watch.length) return { checked: 0, alerts: 0, ageMinutes: Math.round(ageMin), liveMirror, closedPositions, trailingStops, breakout, donchian, regime: regime ? { dir: regime.dir, bar: new Date(regime.bar).toISOString(), stale: regime.stale } : null, regimeEnforce };
 
   const prices = await getPrices(watch.map((r) => r.symbol));
   const hits = [];
@@ -860,6 +862,7 @@ async function run(env, { dry = false } = {}) {
     sent,
     ...(gateOn ? { mtfBlocked: blocked } : {}),
     autoTradeOn,
+    liveMirror,
     closedPositions,
     trailingStops,
     breakout,
@@ -2272,6 +2275,54 @@ async function runBreakoutInterval(env, interval, { dry, use, budget, regime = n
     orders,
     used: batch.length,
   };
+}
+
+/**
+ * 真錢補單（2026-12-05 使用者要的：真錢帳戶剛轉錢進來，14:00 那批訊號沒下到）：
+ * Demo 還開著、開倉不到 LIVE_CATCHUP_HOURS 小時、真錢這個幣還沒有單的，用 Demo 的停損價在真錢補進場
+ * （同一個 signal_id、同一套 breakoutOrder 判斷：張數上限、大方向、真錢已有倉位就不開、每單風險照真錢權益）。
+ * 價格已經往有利方向跑超過 0.5R（追高）、或離停損不到 0.5R 就不補。每個幣每根 K 棒只試一次；真錢沒錢的不算，之後還會再試。
+ */
+async function liveCatchUp(env, live, regime) {
+  const hours = Number(cfg(env, 'LIVE_CATCHUP_HOURS'));
+  if (!(hours > 0)) return { skipped: 'off' };
+  const now = Date.now();
+  const demo = (await trackedPositions(env)).filter((p) => ALT_STRATEGIES.includes(p.strategy) && p.interval && p.bar
+    && now - (p.openedAt || 0) < hours * 3_600_000 && Number.isFinite(p.initialStop ?? p.stop) && p.entry > 0);
+  if (!demo.length) return { candidates: 0 };
+  const liveHeld = new Set((await trackedPositions(live)).map((p) => p.symbol));
+  const todo = [];
+  for (const p of demo) {
+    if (liveHeld.has(p.symbol)) continue;
+    if (await live.SMC_KV.get(`catchup:done:${p.symbol}:${p.bar}`)) continue;
+    todo.push(p);
+  }
+  if (!todo.length) return { candidates: 0 };
+  const prices = await getPrices(todo.map((p) => p.symbol)).catch(() => ({}));
+  const done = [], skipped = [];
+  for (const p of todo) {
+    const stop = p.initialStop ?? p.stop, origRisk = Math.abs(p.entry - stop), px = Number(prices[p.symbol]);
+    if (!(px > 0) || !(origRisk > 0)) continue;
+    const long = p.dir === 'long';
+    const left = long ? px - stop : stop - px; // 離停損還有多遠
+    const ran = long ? px - p.entry : p.entry - px; // 往有利方向跑了多少
+    const mark = () => live.SMC_KV.put(`catchup:done:${p.symbol}:${p.bar}`, '1', { expirationTtl: 2 * 86400 });
+    const label = `${p.symbol.replace(/USDT$/, '')} ${STRATEGY_NAME[p.strategy] ?? p.strategy}${long ? '多' : '空'}`;
+    if (left < origRisk * 0.5) { await mark(); skipped.push(`${label}（離停損不到 0.5R）`); continue; }
+    if (ran > origRisk * 0.5) { await mark(); skipped.push(`${label}（已經跑掉 ${(ran / origRisk).toFixed(1)}R）`); continue; }
+    const sig = { symbol: p.symbol, dir: p.dir, strategy: p.strategy, stopPrice: stop, close: p.entry };
+    if (!regimeAllows(env, regime, sig)) { await mark(); skipped.push(`${label}（跟大方向相反）`); continue; }
+    const r = await breakoutOrder(live, sig, p.interval, p.bar).catch((e) => ({ error: e.message }));
+    if (r.skipped === 'live-no-balance') break; // 真錢還沒錢：不記，之後再補
+    await mark();
+    if (r.orderId) done.push(`${label} 成交約 ${fmt(r.entry)}・停損 ${fmt(r.stop)}・風險 ${r.riskAmount.toFixed(1)}U・${r.leverage}x`);
+    else skipped.push(`${label}（${r.error || r.skipped}${r.open != null ? ` ${r.open}/${r.maxOpen}` : ''}）`);
+  }
+  if (done.length || skipped.length) {
+    await postDiscord(env, { urgent: true, embeds: [{ title: `💰真錢補單：${done.length} 張`, color: 0xf5a623,
+      description: [...done.map((x) => `✅ ${x}`), ...skipped.map((x) => `⏭️ ${x}`)].join('\n').slice(0, 3800) }] }).catch(() => {});
+  }
+  return { done, skipped };
 }
 
 async function breakoutOrder(env, sig, interval, barOpen) {

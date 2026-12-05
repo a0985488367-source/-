@@ -304,3 +304,31 @@ test('真錢副本：真錢帳戶 0 元 → 不算失敗、不一單推一則，
   assert.ok(!discord.some((d) => JSON.stringify(d).includes('下單失敗')));
   assert.ok(await env.SMC_KV.get('live:nobal:notice'));
 });
+
+test('真錢補單：Demo 開著、真錢沒開到的單，2 小時內用 Demo 的停損補進場；跑掉太多、離停損太近、過期都不補，同一根只試一次', async () => {
+  const executor = { calls: [] };
+  const discord = [];
+  stub({ discord, executor, lastPrice: 100 });
+  const now = Date.now(), bar = Math.floor(now / H4) * H4 - H4;
+  const demoPos = (sym, over = {}) => JSON.stringify({ symbol: sym, dir: 'short', entry: 100, stop: 104, initialStop: 104, qty: 1, strategy: 'hma', interval: '6h', bar, openedAt: now - 15 * 60_000, management: {}, ...over });
+  const env = makeEnv({
+    'open-pos:ABCUSDT:short': demoPos('ABCUSDT'),
+    'open-pos:XYZUSDT:short': demoPos('XYZUSDT', { entry: 104.5, initialStop: 108, stop: 108 }), // 現價 100（tickers 給 XYZ 100）→ 空單已經往下跑 >0.5R
+    'open-pos:OLDUSDT:short': demoPos('OLDUSDT', { openedAt: now - 3 * 3_600_000 }),
+    'breakout:done:4h': String(bar), 'breakout:done:6h': String(bar), 'breakout:done:1h': String(Math.floor(now / 3_600_000) * 3_600_000 - 3_600_000),
+  }, { LIVE_MIRROR_ENABLED: 'true', BREAKOUT_SYMBOLS: 'ABCUSDT' });
+  executor.positions = [{ symbol: 'ABCUSDT', side: 'Sell', size: '1' }, { symbol: 'XYZUSDT', side: 'Sell', size: '1' }, { symbol: 'OLDUSDT', side: 'Sell', size: '1' }];
+  const out = await runWorker(env);
+  const cu = out.liveMirror.catchUp;
+  assert.equal(cu.done.length, 1, JSON.stringify(cu));
+  assert.match(cu.done[0], /^ABC/);
+  assert.ok(cu.skipped.some((x) => /^XYZ.*跑掉/.test(x)));
+  const trade = executor.calls.find((c) => c.url.endsWith('/trade') && c.account === 'live').body;
+  assert.equal(trade.stop_loss, '104', '用 Demo 的停損價');
+  assert.equal(trade.side, 'Sell');
+  assert.ok(await env.SMC_KV.get('live:open-pos:ABCUSDT:short'));
+  assert.ok(discord.some((d) => JSON.stringify(d).includes('真錢補單')));
+  const again = await runWorker(env);
+  assert.equal(again.liveMirror.catchUp.candidates, 0, '補過的不再試');
+  assert.equal(executor.calls.filter((c) => c.url.endsWith('/trade') && c.account === 'live').length, 1);
+});
