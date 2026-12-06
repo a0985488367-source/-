@@ -43,7 +43,7 @@
   Executor：請求帶 `X-Executor-Account: live`、簽章內容前面加 `live|`，就整個請求切到 `COACH_LIVE_API_*` 帳戶（`executor/src/account.js`，AsyncLocalStorage）；
   真錢只收策略前綴的 signal_id、冪等記 `live:<id>`、這個幣已經有倉位或掛單（使用者手動單、舊的 ct: 單）就回 `skipped` 不開、取消委託只取消自己前綴的單。
   真錢補單（`liveCatchUp`，`LIVE_CATCHUP_HOURS` 預設 2，使用者要的）：Demo 還開著、開倉 2 小時內、真錢這個幣沒單的，用 Demo 的停損價在真錢補進場；已往有利方向跑 >0.5R 或離停損 <0.5R 不補，每幣每根只試一次（KV `live:catchup:done:*`），真錢沒錢時不記、之後再補；補單結果推一則緊急通知。
-  2026-12-06 起 `LIVE_MIRROR_PAUSE_NEW=true`（使用者決定，BTC 急跌超賣怕反彈）：真錢不開新單、不補單，已開的照管；**不要用 `LIVE_MIRROR_ENABLED=false` 暫停**，那會讓舊的 9% 真錢超級趨勢恢復。
+  `LIVE_MIRROR_PAUSE_NEW`（2026-12-06 02:12 使用者暫停、11:17 恢復，現在 false）：true 時真錢不開新單、不補單，已開的照管；**不要用 `LIVE_MIRROR_ENABLED=false` 暫停**，那會讓舊的 9% 真錢超級趨勢恢復。
   打開後 `loadTrendLiveCfg` 一律 `enabled=false`：舊的 9% 真錢超級趨勢不再開新單，已開的 ct: 單照管到平倉。兩天報告、權益警報還是只看 Demo。
 - 2026-12-06 起「Guardian 唯讀盯單」（使用者要的，給小白＝ChatGPT 機器人讀）：私有 repo `a0985488367-source/guardian-private` 的 Actions 用 GitHub OIDC（audience `guardian-readonly`）打 Worker `/guardian/positions` → 原樣轉給 Executor `GET /guardian/positions`（`executor/src/guardian.js`）：只認 guardian-private 的 OIDC JWT、只用 `BYBIT_READ_API_*` 唯讀金鑰（先確認 readOnly=1）、只回交易對＋多空＋UID＋查詢時間，沒有任何下單功能。比對結果只寫在私有 repo 的 `results/demo-compare.json`。
 - 策略／評分規則的改動要先用 `scripts/research/` 的回測（GitHub Actions `research.yml`）驗證，
