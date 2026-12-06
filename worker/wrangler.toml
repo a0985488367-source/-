@@ -117,8 +117,8 @@ DONCHIAN_ENABLED = "false"
 # 真錢副本（2026-12-05 使用者決定）：8 個策略的訊號同時下到真錢帳戶（Executor 的 COACH_LIVE 金鑰），每單 3%（同 BREAKOUT_RISK_PCT），Demo 照跑當對照組；
 # 打開後原本 9% 的真錢超級趨勢不再開新單（已開的照管到平倉）。要停真錢只要改成 "false" 再部署
 LIVE_MIRROR_ENABLED = "true"
-# 2026-12-06 使用者決定：BTC 三天跌 29%、4h RSI 21，真錢先暫停開新單（已開的照管），Demo 照跑；要恢復改成 "false" 再部署
-LIVE_MIRROR_PAUSE_NEW = "true"
+# 2026-12-06 02:12 使用者決定暫停（BTC 急跌超賣），11:17 使用者決定恢復交易；要再暫停改成 "true" 再部署
+LIVE_MIRROR_PAUSE_NEW = "false"
 # BTC 大方向（2026-10-25 使用者決定「現在趨勢在哪就用哪一邊」，worker/regime.js）：BTC 4h 超級趨勢（ATR14、3 倍）翻多就只開多單、
 # 翻空就只開空單，套用 6 個順勢策略＋RSI 回歸＋HMA 翻轉（唐奇安不套用）；DIRECTION_FLIP_CLOSE＝跟大方向相反的單直接市價平掉。
 # 回測（alt-strategies --btc-filters=st4h，只過濾新單）：每筆平均 R 大多變好，但帳戶一組 11.2 倍→2.1 倍、另一組 3.4 倍→17.4 倍，不穩定；
